@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+  <title>콜백싯 저장 기록 확인</title>
+  <style>
+    * { box-sizing: border-box }
+    body { margin: auto; padding: 20px; max-width: 640px; font: 16px/1.6 system-ui; color: #222; overflow-wrap: anywhere }
+    h1 { font-size: 22px }
+    #status { padding: 14px; background: #f2f4f6; white-space: pre-line }
+    button { width: 100%; padding: 13px; background: #b51218; color: white; font: inherit; border: 0; border-radius: 8px }
+    li { margin-bottom: 8px }
+  </style>
+</head>
+<body>
+  <h1>콜백싯 저장 기록 확인</h1>
+  <p id="origin"></p>
+  <p id="status">확인 중입니다. 이 문구가 계속 보이면 검사가 완료되지 않은 상태입니다.</p>
+  <div id="export" hidden>
+    <p>원본 사본에는 후원자 개인정보가 암호화 없이 포함됩니다. 안전한 곳에 보관하고 파일을 공유하지 마세요. 이 파일은 복구용 원본이며 앱의 일반 복원 파일과 형식이 다릅니다.</p>
+    <button id="download">복구용 원본 사본 다운로드</button>
+  </div>
+  <ul id="days"></ul>
+  <script>
+    "use strict";
+    const statusBox = document.getElementById("status");
+    document.getElementById("origin").textContent = location.origin;
+    // 앱 스크립트와 독립적으로 읽고, 손상된 값도 변환 없이 사본에 포함한다.
+    try {
+      const entries = [];
+      let readable = 0, failed = 0, other = 0;
+      for (const key of Object.keys(localStorage).sort().reverse()) {
+        if (!key.startsWith("callbackSheet:")) continue;
+        const raw = localStorage.getItem(key);
+        entries.push([key, raw]);
+        if (key === "callbackSheet:activeDate") continue;
+        const date = key.slice("callbackSheet:".length);
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+          other++;
+          continue;
+        }
+        const line = document.createElement("li");
+        try {
+          const day = JSON.parse(raw);
+          if (!day.basicInfo || !Array.isArray(day.hourlyRecords) || !Array.isArray(day.signups)) throw new Error();
+          line.textContent = date + " · 시간대 " + day.hourlyRecords.length + "개 · 사인업 상세 " + day.signups.length + "건";
+          readable++;
+        } catch {
+          line.textContent = date + " · 형식 확인 필요";
+          failed++;
+        }
+        document.getElementById("days").append(line);
+      }
+      statusBox.textContent = "날짜 기록 " + (readable + failed) + "일 · 기본 구조 확인 " + readable +
+        "일 · 형식 확인 필요 " + failed + "일\n그 외 콜백싯 항목 " + other + "개";
+      if (!readable && !failed) statusBox.textContent += "\n현재 브라우저의 이 주소에서 날짜 기록을 찾지 못했습니다.";
+      if (readable || failed || other) {
+        document.getElementById("export").hidden = false;
+        document.getElementById("download").onclick = () => {
+          const snapshot = {format:"callback-sheet-raw", version:1, entries};
+          const link = document.createElement("a");
+          link.href = URL.createObjectURL(new Blob([JSON.stringify(snapshot)], {type:"application/json"}));
+          link.download = "callback-original-" + Date.now() + ".json";
+          document.body.append(link);
+          link.click();
+          link.remove();
+          setTimeout(() => URL.revokeObjectURL(link.href),60000);
+        };
+      }
+    } catch {
+      statusBox.textContent = "저장소에 접근하지 못해 확인할 수 없습니다.";
+    }
+  </script>
+</body>
+</html>

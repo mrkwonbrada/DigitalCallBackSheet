@@ -1,3 +1,4 @@
+const APP_VERSION = "1.4.0";
 const STORAGE_PREFIX = "callbackSheet:";
 const ACTIVE_KEY = "callbackSheet:activeDate";
 
@@ -143,6 +144,8 @@ function init() {
   let day = today();
   try { day = localStorage.getItem(ACTIVE_KEY) || day; } catch {}
   openDay(day);
+  const version = $("#appVersion");
+  if (version) version.textContent = "v" + APP_VERSION;
 }
 
 function bindBasicInputs() {
@@ -225,6 +228,7 @@ function createHourlyRecord(time = "") {
     close: 0,
     rehash: 0,
     objections: {},
+    objectionHistory: {close: [], rehash: []},
     memo: "",
     signupCount: 0
   };
@@ -431,6 +435,39 @@ function addHourlyRecord() {
   $("#range").showModal();
 }
 
+// 직접 기록한 단계의 사유만 되돌린다. 연쇄 증감은 다른 단계의 이력을 소비하지 않는다.
+function adjustActivity(record, index, delta, reason = "") {
+  const field = fields[index];
+  const step = Math.max(-record[field], delta);
+  if (!step) return;
+  for (const key of fields.slice(0, index + 1)) {
+    record[key] = count(record[key] + step);
+  }
+  if (field !== "close" && field !== "rehash") return;
+  const history = record.objectionHistory[field];
+  if (step > 0) {
+    // 사유가 없는 건도 구별하며 숫자 직접 입력으로 늘어난 여러 건은 묶어서 저장한다.
+    history.push({reason, units:step});
+    if (reason) record.objections[reason] = count(record.objections[reason]) + 1;
+    return;
+  }
+  let remaining = -step;
+  while (remaining > 0 && history.length) {
+    const last = history[history.length - 1];
+    const removed = Math.min(remaining, last.units);
+    remaining -= removed;
+    last.units -= removed;
+    if (!last.units) {
+      history.pop();
+      if (last.reason) {
+        const n = count(record.objections[last.reason]) - 1;
+        if (n > 0) record.objections[last.reason] = n;
+        else delete record.objections[last.reason];
+      }
+    }
+  }
+}
+
 function renderHourlyRecords() {
   const list = elements.hourlyRecords, records = data.hourlyRecords;
   list.replaceChildren();
@@ -470,8 +507,9 @@ function renderHourlyRecords() {
       inputs.forEach((input,j) => input.value = r[fields[j]]);
       card.classList.toggle("signup-marked",r.signupCount>0);
       card.querySelector(".signup-badge").textContent = "SIGNUP "+r.signupCount;
-      card.querySelector(".reasons").textContent = "오브젝션 · " +
-        (reasons.filter(k => r.objections[k]).map(k => k+" "+r.objections[k]).join(" / ") || "없음");
+      const summary = card.querySelector(".reasons");
+      summary.textContent = reasons.filter(k => r.objections[k]).map(k => k+" "+r.objections[k]).join(" / ");
+      summary.hidden = !summary.textContent;
     }
     fields.forEach((f,j) => {
       const row = $("#counterTemplate").content.firstElementChild.cloneNode(true);
@@ -479,12 +517,9 @@ function renderHourlyRecords() {
       inputs.push(input);
       row.querySelector(".counter-label").textContent = labels[j];
       input.setAttribute("aria-label",labels[j]);
-      // 직접 입력과 감소는 개별 정정, +는 이전 단계까지 함께 기록한다.
-      function change(delta, cascade) {
+      function change(delta) {
         const apply = reason => {
-          if (cascade) for (const key of fields.slice(0,j)) r[key] += delta;
-          r[f] = count(r[f]+delta);
-          if (reason) r.objections[reason] = count(r.objections[reason])+1;
+          adjustActivity(r, j, delta, reason);
           refresh();
           updateSummary();
           store();
@@ -496,27 +531,10 @@ function renderHourlyRecords() {
           $("#objection").showModal();
         } else apply("");
       }
-      input.oninput = () => {
-        r[f] = count(input.value);
-        if (f === "signupCount") {
-          card.classList.toggle("signup-marked",r[f]>0);
-          card.querySelector(".signup-badge").textContent = "SIGNUP "+r[f];
-        }
-        updateSummary();
-        store();
-      };
-      let original;
-      input.onfocus = () => { original = r[f]; input.select(); };
-      input.onchange = () => {
-        if (r[f] === original+1 && (f === "close" || f === "rehash")) {
-          r[f] = original;
-          store();
-          updateSummary();
-          change(1,false);
-        } else refresh();
-      };
-      row.querySelector(".minus").onclick = () => change(-1,false);
-      row.querySelector(".plus").onclick = () => change(1,true);
+      input.onfocus = () => input.select();
+      input.onchange = () => change(count(input.value) - r[f]);
+      row.querySelector(".minus").onclick = () => change(-1);
+      row.querySelector(".plus").onclick = () => change(1);
       card.querySelector(".counter-grid").append(row);
     });
     refresh();
@@ -790,6 +808,13 @@ function renderReport() {
 const backupFormat = "digital-callback-sheet";
 
 // 파일 전체를 검사한 후에만 날짜별 저장을 시작한다.
+function validHistory(history) {
+  if (history === undefined) return true;
+  return ["close","rehash"].every(field => Array.isArray(history?.[field]) &&
+    history[field].every(entry => entry && Number.isSafeInteger(entry.units) && entry.units > 0 &&
+      (entry.reason === "" || (entry.units === 1 && reasons.includes(entry.reason)))));
+}
+
 function validateDay(sheet) {
   const date = sheet?.basicInfo?.date;
   const validNumber = n => Number.isFinite(n) && n >= 0;
@@ -799,7 +824,8 @@ function validateDay(sheet) {
       new Date(date).toISOString().slice(0,10) !== date ||
       !matches(sheet.basicInfo, createEmptyData().basicInfo) ||
       !Array.isArray(sheet.hourlyRecords) || !Array.isArray(sheet.signups) ||
-      !sheet.hourlyRecords.every(r => matches(r, createHourlyRecord()) &&
+      !sheet.hourlyRecords.every(r => r && validHistory(r.objectionHistory) &&
+        matches({objectionHistory: {}, ...r}, createHourlyRecord()) &&
         r.objections && !Array.isArray(r.objections) && Object.values(r.objections).every(validNumber) &&
         (r.endMinute === undefined || (Number.isInteger(r.endMinute) && r.endMinute > 0 && r.endMinute <= 1440))) ||
       !sheet.signups.every(s => matches(s,emptySignup()))) {

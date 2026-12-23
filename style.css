@@ -106,6 +106,15 @@ label {
   min-width: 0;
 }
 
+#appVersion {
+  display: inline-block;
+  vertical-align: middle;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
 .eyebrow {
   margin: 0 0 2px;
   color: var(--accent);
