@@ -1,6 +1,6 @@
 const STORAGE_PREFIX = "callbackSheet:";
 const ACTIVE_KEY = "callbackSheet:activeDate";
-const DEFAULT_HOURS = ["12시", "13시", "14시", "15시", "16시", "17시", "18시", "19시", "20시"];
+
 const PRODUCTIVITY_MULTIPLIER = 3.675;
 const BASIC_FIELDS = ["name", "date", "weather", "teamMember", "placeName", "address", "territoryCode", "theme"];
 const SIGNUP_FIELDS = [
@@ -23,17 +23,17 @@ const BUTTON_FIELDS = ["gender", "paymentType", "withdrawalDate", "obj", "handli
 const PRESET_AMOUNTS = [30000, 50000, 70000, 100000];
 
 let data = createEmptyData();
-let saveTimer;
+
 
 const elements = {
   summaryStats: document.querySelector("#summaryStats"),
   hourlyRecords: document.querySelector("#hourlyRecords"),
   signupForms: document.querySelector("#signupForms"),
   signupSummary: document.querySelector("#signupSummary"),
-  savedDates: document.querySelector("#savedDates"),
+
   saveStatus: document.querySelector("#saveStatus"),
   saveButton: document.querySelector("#saveButton"),
-  loadButton: document.querySelector("#loadButton"),
+
   csvButton: document.querySelector("#csvButton"),
   shareButton: document.querySelector("#shareButton"),
   addHourButton: document.querySelector("#addHourButton"),
@@ -42,19 +42,161 @@ const elements = {
 
 document.addEventListener("DOMContentLoaded", init);
 
-function init() {
-  const activeDate = localStorage.getItem(ACTIVE_KEY);
-  const today = new Date().toISOString().slice(0, 10);
-  data.basicInfo.date = today;
+const $ = selector => document.querySelector(selector);
+const reasons = ["금액", "기후원자", "정기", "바빠서", "기구불신", "가족상의", "마음없음", "기타"];
+const fields = ["stop", "pitch", "close", "rehash", "signupCount"];
+const labels = ["Stop", "Pitch", "Close", "Rehash", "사인업"];
+const count = value => Math.max(0, Math.trunc(Number(value) || 0));
+const pad = n => String(n).padStart(2, "0");
+const clock = minutes => pad(Math.floor(minutes / 60)) + ":" + pad(minutes % 60);
+function today() {
+  const d = new Date();
+  return [d.getFullYear(), pad(d.getMonth()+1), pad(d.getDate())].join("-");
+}
 
-  if (activeDate && localStorage.getItem(storageKey(activeDate))) {
-    data = normalizeData(JSON.parse(localStorage.getItem(storageKey(activeDate))));
+let page = 0, expanded = false, following = true, pending = null;
+let dirty = false, unreadable = false;
+let loadedRaw = null;
+const store = () => saveData(false);
+
+function readDay(date, raw = localStorage.getItem(storageKey(date))) {
+  const sheet = raw === null ? createEmptyData() : normalizeData(JSON.parse(raw));
+  sheet.basicInfo.date = date;
+  return sheet;
+}
+
+// 날짜는 저장 대상의 식별자다. 날짜 변경 자체는 일지 내용을 쓰지 않는다.
+function openDay(date) {
+  if (!date || (dirty && !store())) return renderBasicInfo();
+  try {
+    const raw = localStorage.getItem(storageKey(date));
+    const next = readDay(date, raw);
+    localStorage.setItem(ACTIVE_KEY, date);
+    loadedRaw = raw;
+    data = next;
+    unreadable = false;
+  } catch {
+    unreadable = !data.basicInfo.date;
+    renderBasicInfo();
+    alert("기록을 불러오지 못했습니다. 기존 기록은 그대로 유지됩니다.");
+    return;
   }
+  promptedPlace = "";
+  $("#places").hidden = true;
+  elements.saveStatus.textContent = "";
+  expanded = false;
+  following = true;
+  page = currentIndex();
+  renderAll();
+}
 
+function saveData(showMessage) {
+  const date = data.basicInfo.date;
+  if (!date || unreadable) return false;
+  if (showMessage && !isTerritoryCodeValid(data.basicInfo.territoryCode)) {
+    $("#territoryCode").reportValidity();
+    return false;
+  }
+  try {
+    const key = storageKey(date);
+    if (localStorage.getItem(key) !== loadedRaw) {
+      if (!dirty || showMessage) alert("다른 탭에서 기록이 변경되어 저장하지 않았습니다. 현재 입력을 따로 기록한 뒤 새로고침해주세요.");
+      dirty = true;
+      return false;
+    }
+    const text = JSON.stringify(data);
+    localStorage.setItem(key, text);
+    loadedRaw = text;
+    dirty = false;
+    if (showMessage) showStatus(date + " 기록을 저장했습니다.");
+    return true;
+  } catch {
+    if (!dirty || showMessage) alert("저장에 실패했습니다. 브라우저 저장 공간과 권한을 확인해주세요.");
+    dirty = true;
+    return false;
+  }
+}
+
+function historyDays() {
+  return Object.keys(localStorage).filter(k => /^callbackSheet:\d{4}-\d\d-\d\d$/.test(k))
+    .sort().reverse().flatMap(key => {
+      try { return [readDay(key.slice(STORAGE_PREFIX.length))]; }
+      catch { showStatus("읽지 못한 기록은 제외했습니다."); return []; }
+    });
+}
+
+function init() {
+  bindBackup();
   bindBasicInputs();
   bindGlobalActions();
-  renderAll();
-  updateSavedDates();
+  bindHours();
+  $("#history").onclick = () => {
+    renderReport();
+    $("#report").showModal();
+  };
+  $("#from").onchange = $("#until").onchange = renderReport;
+  $("#all").onclick = () => {
+    $("#from").value = $("#until").value = "";
+    renderReport();
+  };
+  document.querySelectorAll("[data-dismiss]").forEach(b => b.onclick = () => b.closest("dialog").close());
+  let day = today();
+  try { day = localStorage.getItem(ACTIVE_KEY) || day; } catch {}
+  openDay(day);
+}
+
+function bindBasicInputs() {
+  $("#date").onchange = event => openDay(event.target.value);
+  for (const field of BASIC_FIELDS.filter(f => f !== "date")) {
+    const input = $("#" + field);
+    input.oninput = event => {
+      if (field === "territoryCode") input.value = input.value.toUpperCase().replace(/[^A-Z0-9]/g, "");
+      data.basicInfo[field] = input.value;
+      store();
+      if (field === "placeName") suggestPlaces(!event.isComposing);
+    };
+  }
+  $("#placeName").onfocus = () => suggestPlaces();
+  $("#placeName").oncompositionend = () => {
+    data.basicInfo.placeName = $("#placeName").value;
+    store();
+    suggestPlaces(true);
+  };
+  document.addEventListener("click", e => {
+    if (!e.target.closest("#places, #placeName")) $("#places").hidden = true;
+  });
+}
+
+let promptedPlace = "";
+function suggestPlaces(exact = false) {
+  const box = $("#places");
+  const info = data.basicInfo;
+  const key = s => s.trim().toLowerCase();
+  const query = key(info.placeName);
+  const seen = new Set();
+  const token = info.date + "/" + query;
+  if (promptedPlace !== token) promptedPlace = "";
+  box.replaceChildren();
+  for (const {basicInfo: old} of historyDays()) {
+    const name = key(old.placeName);
+    if (old.date === info.date || !name || seen.has(name) || !name.includes(query) ||
+        !(old.address || old.territoryCode)) continue;
+    seen.add(name);
+    const use = () => {
+      promptedPlace = info.date + "/" + name;
+      box.hidden = true;
+      if (!confirm(old.placeName + "의 기존 주소와 테리토리 코드를 불러올까요?\n" + old.address + " / " + old.territoryCode)) return;
+      for (const f of ["placeName","address","territoryCode"]) info[f] = old[f];
+      renderBasicInfo();
+      store();
+    };
+    if (exact && promptedPlace !== token && name === query && (old.address !== info.address || old.territoryCode !== info.territoryCode)) return use();
+    const b = document.createElement("button");
+    b.textContent = old.placeName + " · " + old.address + " / " + old.territoryCode;
+    b.onclick = use;
+    box.append(b);
+  }
+  box.hidden = !box.childElementCount;
 }
 
 function createEmptyData() {
@@ -70,7 +212,7 @@ function createEmptyData() {
       territoryCode: "",
       theme: ""
     },
-    hourlyRecords: DEFAULT_HOURS.map(createHourlyRecord),
+    hourlyRecords: [],
     signups: []
   };
 }
@@ -81,6 +223,8 @@ function createHourlyRecord(time = "") {
     stop: 0,
     pitch: 0,
     close: 0,
+    rehash: 0,
+    objections: {},
     memo: "",
     signupCount: 0
   };
@@ -88,8 +232,7 @@ function createHourlyRecord(time = "") {
 
 function normalizeData(savedData) {
   const empty = createEmptyData();
-  const savedHourly = Array.isArray(savedData.hourlyRecords) ? savedData.hourlyRecords : [];
-  const hourlyRecords = savedHourly.length ? savedHourly : empty.hourlyRecords;
+  const hourlyRecords = Array.isArray(savedData.hourlyRecords) ? savedData.hourlyRecords : [];
 
   return {
     basicInfo: { ...empty.basicInfo, ...(savedData.basicInfo || {}) },
@@ -112,7 +255,9 @@ function normalizeHourlyRecord(record) {
     stop: Number(record.stop) || 0,
     pitch: Number(record.pitch) || 0,
     close: Number(record.close) || 0,
-    signupCount: Math.max(0, signupCount)
+    rehash: count(record.rehash),
+    objections: record.objections || {},
+    signupCount: count(signupCount)
   };
 }
 
@@ -159,29 +304,9 @@ function emptySignup(collapsed = false) {
   };
 }
 
-function bindBasicInputs() {
-  BASIC_FIELDS.forEach((field) => {
-    const input = document.querySelector(`[data-basic="${field}"]`);
-    const updateBasicField = () => {
-      if (field === "territoryCode") {
-        input.value = input.value.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 5);
-      }
-      data.basicInfo[field] = input.value;
-      if (field === "date") {
-        localStorage.setItem(ACTIVE_KEY, input.value);
-        updateSavedDates();
-      }
-      queueAutoSave();
-    };
-
-    input.addEventListener("input", updateBasicField);
-    input.addEventListener("change", updateBasicField);
-  });
-}
-
 function bindGlobalActions() {
   elements.saveButton.addEventListener("click", () => saveData(true));
-  elements.loadButton.addEventListener("click", loadSelectedDate);
+
   elements.csvButton.addEventListener("click", downloadCsv);
   elements.shareButton.addEventListener("click", shareSheet);
   elements.addHourButton.addEventListener("click", addHourlyRecord);
@@ -189,7 +314,7 @@ function bindGlobalActions() {
     data.signups.push(emptySignup(false));
     renderSignups();
     updateSummary();
-    queueAutoSave();
+    store();
   });
 }
 
@@ -207,98 +332,196 @@ function renderBasicInfo() {
   });
 }
 
-function addHourlyRecord() {
-  const time = prompt("추가할 시간대를 입력해주세요. 예: 11시, 20시 30분, 21시");
-  if (!time) return;
-  data.hourlyRecords.push(createHourlyRecord(time.trim()));
+function minutes(time) {
+  const match = time.trim().match(/^(\d{1,2})(?:시|:)\s*(\d{1,2})?/);
+  return match ? Number(match[1])*60 + Number(match[2] || 0) : -1;
+}
+
+function currentIndex() {
+  const now = new Date();
+  const t = now.getHours()*60 + now.getMinutes();
+  const records = data.hourlyRecords;
+  const index = records.findIndex(r => {
+    const start = minutes(r.time);
+    return start >= 0 && start <= t && t < (r.endMinute ?? (start - start%60 + 60));
+  });
+  if (index >= 0) return index;
+  const next = records.findIndex(r => minutes(r.time) > t);
+  return next >= 0 ? next : Math.max(0, records.length-1);
+}
+
+function bindHours() {
+  for (let m=0; m<=1440; m+=30) {
+    if (m<1440) $("#start").add(new Option(clock(m),m));
+    if (m>0) $("#end").add(new Option(clock(m),m));
+  }
+  $("#start").value = 720;
+  $("#end").value = 1200;
+  $("#hoursForm").onsubmit = event => {
+    event.preventDefault();
+    const start = Number($("#start").value), end = Number($("#end").value);
+    if (end <= start) {
+      $("#rangeError").textContent = "종료 시간을 시작 시간보다 늦게 선택해주세요.";
+      return;
+    }
+    const records = data.hourlyRecords;
+    for (let m=start; m<end; m+=60-m%60) {
+      const limit = Math.min(end,m+60-m%60);
+      const existing = records.find(r => minutes(r.time) === m);
+      if (existing) existing.endMinute = Math.max(existing.endMinute ?? m+60-m%60,limit);
+      else records.push({...createHourlyRecord(clock(m)), endMinute:limit});
+    }
+    records.sort((a,b) => minutes(a.time)-minutes(b.time));
+    $("#range").close();
+    following = true;
+    page = currentIndex();
+    renderHourlyRecords();
+    store();
+  };
+  $("#prev").onclick = () => move(page-1);
+  $("#next").onclick = () => move(page+1);
+  $("#now").onclick = () => move(currentIndex());
+  $("#expand").onclick = () => {
+    expanded = !expanded;
+    renderHourlyRecords();
+    $("#paging").parentElement.scrollIntoView({block:"start"});
+  };
+  let touch;
+  const list = elements.hourlyRecords;
+  list.addEventListener("touchstart", e => {
+    touch = !expanded && e.touches.length === 1 && !e.target.matches("input") ? e.touches[0] : null;
+  }, {passive:true});
+  list.addEventListener("touchend", e => {
+    if (!touch) return;
+    const dx = e.changedTouches[0].clientX-touch.clientX;
+    const dy = e.changedTouches[0].clientY-touch.clientY;
+    touch = null;
+    if (Math.abs(dx)>45 && Math.abs(dx)>Math.abs(dy)*1.5) move(page-Math.sign(dx));
+  });
+  function followTime() {
+    if (expanded || !list.children.length || document.querySelector("dialog[open]") || list.contains(document.activeElement) && document.activeElement.matches("input")) return;
+    if (following && page !== currentIndex()) move(currentIndex());
+    else $("#now").hidden = page === currentIndex();
+  }
+  setInterval(followTime, 15000);
+  document.addEventListener("visibilitychange", followTime);
+  for (const reason of reasons) {
+    const button = document.createElement("button");
+    button.textContent = reason;
+    button.onclick = () => finish(reason);
+    $("#options").append(button);
+  }
+  $("#skip").onclick = () => finish("");
+  function finish(reason) {
+    $("#objection").close();
+    pending(reason);
+    pending = null;
+  }
+}
+
+function move(index) {
+  if (index < 0 || index >= data.hourlyRecords.length) return;
+  page = index;
+  following = page === currentIndex();
   renderHourlyRecords();
-  queueAutoSave();
+}
+
+function addHourlyRecord() {
+  $("#rangeError").textContent = "";
+  $("#range").showModal();
 }
 
 function renderHourlyRecords() {
-  elements.hourlyRecords.innerHTML = "";
-  const hourTemplate = document.querySelector("#hourlyTemplate");
-  const counterTemplate = document.querySelector("#counterTemplate");
-
-  data.hourlyRecords.forEach((record, recordIndex) => {
-    const hourNode = hourTemplate.content.cloneNode(true);
-    const card = hourNode.querySelector(".hour-card");
-    const timeInput = hourNode.querySelector(".hour-time-input");
-    const counterGrid = hourNode.querySelector(".counter-grid");
-    const memo = hourNode.querySelector(".hour-memo");
-    const deleteHour = hourNode.querySelector(".delete-hour");
-    const signupBadge = hourNode.querySelector(".signup-badge");
-
-    card.classList.toggle("signup-marked", Number(record.signupCount) > 0);
-    signupBadge.textContent = `SIGNUP ${Number(record.signupCount) || 0}`;
-    timeInput.value = record.time;
-    memo.value = record.memo;
-
-    timeInput.addEventListener("input", () => {
-      data.hourlyRecords[recordIndex].time = timeInput.value;
-      queueAutoSave();
-    });
-
-    memo.addEventListener("input", () => {
-      data.hourlyRecords[recordIndex].memo = memo.value;
-      queueAutoSave();
-    });
-
-    deleteHour.addEventListener("click", () => {
-      if (!confirm(`${record.time || "이 시간대"} 기록을 삭제할까요?`)) return;
-      data.hourlyRecords.splice(recordIndex, 1);
+  const list = elements.hourlyRecords, records = data.hourlyRecords;
+  list.replaceChildren();
+  page = Math.max(0,Math.min(page,records.length-1));
+  $("#paging").hidden = expanded || !records.length;
+  $("#prev").disabled = page === 0;
+  $("#next").disabled = page >= records.length-1;
+  $("#page").textContent = (records[page]?.time || "") + " · " + (page+1) + " / " + records.length;
+  $("#expand").hidden = !records.length;
+  $("#expand").textContent = expanded ? "접어서 보기" : "펼쳐서 보기";
+  $("#now").hidden = expanded || page === currentIndex();
+  list.classList.toggle("expanded",expanded);
+  if (!records.length) list.textContent = "등록된 시간대가 없습니다.";
+  records.forEach((r,i) => {
+    if (!expanded && i !== page) return;
+    const card = $("#hourlyTemplate").content.firstElementChild.cloneNode(true);
+    const time = card.querySelector(".hour-time-input"), memo = card.querySelector(".hour-memo");
+    time.value = r.time;
+    time.onchange = () => {
+      r.time = time.value;
+      delete r.endMinute;
+      store();
+      if (!expanded) $("#page").textContent = r.time + " · " + (page+1) + " / " + records.length;
+    };
+    memo.value = r.memo;
+    memo.oninput = () => { r.memo = memo.value; store(); };
+    card.querySelector(".delete-hour").onclick = () => {
+      if (!confirm(r.time+" 기록을 삭제할까요?")) return;
+      records.splice(i,1);
+      if (following) page = currentIndex();
       renderHourlyRecords();
       updateSummary();
-      queueAutoSave();
+      store();
+    };
+    const inputs = [];
+    function refresh() {
+      inputs.forEach((input,j) => input.value = r[fields[j]]);
+      card.classList.toggle("signup-marked",r.signupCount>0);
+      card.querySelector(".signup-badge").textContent = "SIGNUP "+r.signupCount;
+      card.querySelector(".reasons").textContent = "오브젝션 · " +
+        (reasons.filter(k => r.objections[k]).map(k => k+" "+r.objections[k]).join(" / ") || "없음");
+    }
+    fields.forEach((f,j) => {
+      const row = $("#counterTemplate").content.firstElementChild.cloneNode(true);
+      const input = row.querySelector("input");
+      inputs.push(input);
+      row.querySelector(".counter-label").textContent = labels[j];
+      input.setAttribute("aria-label",labels[j]);
+      // 직접 입력과 감소는 개별 정정, +는 이전 단계까지 함께 기록한다.
+      function change(delta, cascade) {
+        const apply = reason => {
+          if (cascade) for (const key of fields.slice(0,j)) r[key] += delta;
+          r[f] = count(r[f]+delta);
+          if (reason) r.objections[reason] = count(r.objections[reason])+1;
+          refresh();
+          updateSummary();
+          store();
+        };
+        if (delta === 1 && (f === "close" || f === "rehash")) {
+          input.value = r[f];
+          pending = apply;
+          $("#reasonTitle").textContent = labels[j]+" 오브젝션";
+          $("#objection").showModal();
+        } else apply("");
+      }
+      input.oninput = () => {
+        r[f] = count(input.value);
+        if (f === "signupCount") {
+          card.classList.toggle("signup-marked",r[f]>0);
+          card.querySelector(".signup-badge").textContent = "SIGNUP "+r[f];
+        }
+        updateSummary();
+        store();
+      };
+      let original;
+      input.onfocus = () => { original = r[f]; input.select(); };
+      input.onchange = () => {
+        if (r[f] === original+1 && (f === "close" || f === "rehash")) {
+          r[f] = original;
+          store();
+          updateSummary();
+          change(1,false);
+        } else refresh();
+      };
+      row.querySelector(".minus").onclick = () => change(-1,false);
+      row.querySelector(".plus").onclick = () => change(1,true);
+      card.querySelector(".counter-grid").append(row);
     });
-
-    ["stop", "pitch", "close", "signupCount"].forEach((field) => {
-      const counterNode = counterTemplate.content.cloneNode(true);
-      const label = counterNode.querySelector(".counter-label");
-      const input = counterNode.querySelector(".counter-input");
-      const minus = counterNode.querySelector(".minus");
-      const plus = counterNode.querySelector(".plus");
-
-      label.textContent = labelText(field);
-      input.value = Number(record[field]) || 0;
-
-      input.addEventListener("input", () => {
-        setHourlyValue(recordIndex, field, input.value);
-        input.value = data.hourlyRecords[recordIndex][field];
-        if (field === "signupCount") renderHourlyRecords();
-      });
-      minus.addEventListener("click", () => {
-        setHourlyValue(recordIndex, field, data.hourlyRecords[recordIndex][field] - 1);
-        if (field === "signupCount") renderHourlyRecords();
-        else input.value = data.hourlyRecords[recordIndex][field];
-      });
-      plus.addEventListener("click", () => {
-        setHourlyValue(recordIndex, field, data.hourlyRecords[recordIndex][field] + 1);
-        if (field === "signupCount") renderHourlyRecords();
-        else input.value = data.hourlyRecords[recordIndex][field];
-      });
-
-      counterGrid.appendChild(counterNode);
-    });
-
-    elements.hourlyRecords.appendChild(hourNode);
+    refresh();
+    list.append(card);
   });
-}
-
-function labelText(field) {
-  const labels = {
-    stop: "Stop",
-    pitch: "Pitch",
-    close: "Close",
-    signupCount: "사인업"
-  };
-  return labels[field] || field;
-}
-
-function setHourlyValue(recordIndex, field, value) {
-  data.hourlyRecords[recordIndex][field] = Math.max(0, Number(value) || 0);
-  updateSummary();
-  queueAutoSave();
 }
 
 function renderSignups() {
@@ -323,7 +546,7 @@ function renderSignups() {
     toggleButton.addEventListener("click", () => {
       data.signups[index].collapsed = !data.signups[index].collapsed;
       renderSignups();
-      queueAutoSave();
+      store();
     });
 
     SIGNUP_FIELDS.forEach((field) => {
@@ -338,7 +561,7 @@ function renderSignups() {
         data.signups[index][field] = value;
         updateSummary();
         renderSignupSummary();
-        queueAutoSave();
+        store();
       };
 
       input.addEventListener("input", updateSignupField);
@@ -352,14 +575,14 @@ function renderSignups() {
       data.signups[index].confirmed = true;
       data.signups[index].collapsed = true;
       renderSignups();
-      queueAutoSave();
+      store();
     });
 
     editButton.addEventListener("click", () => {
       data.signups[index].confirmed = false;
       data.signups[index].collapsed = false;
       renderSignups();
-      queueAutoSave();
+      store();
     });
 
     deleteButton.addEventListener("click", () => {
@@ -367,7 +590,7 @@ function renderSignups() {
       data.signups.splice(index, 1);
       renderSignups();
       updateSummary();
-      queueAutoSave();
+      store();
     });
 
     elements.signupForms.appendChild(signupNode);
@@ -411,7 +634,7 @@ function handleChoice(signupIndex, field, choice) {
     }
     renderSignups();
     updateSummary();
-    queueAutoSave();
+    store();
     return;
   }
 
@@ -423,7 +646,7 @@ function handleChoice(signupIndex, field, choice) {
 
   renderSignups();
   updateSummary();
-  queueAutoSave();
+  store();
 }
 
 function donationChoiceValue(amount) {
@@ -474,25 +697,28 @@ function renderSignupSummary() {
   });
 }
 
-function calculateSummary() {
+function calculateSummary(sheet = data) {
   // 모든 요약 통계는 현재 data 객체에서 계산해 화면, CSV, 공유가 같은 값을 씁니다.
-  const totalStop = data.hourlyRecords.reduce((sum, record) => sum + (Number(record.stop) || 0), 0);
-  const totalPitch = data.hourlyRecords.reduce((sum, record) => sum + (Number(record.pitch) || 0), 0);
-  const totalClose = data.hourlyRecords.reduce((sum, record) => sum + (Number(record.close) || 0), 0);
-  const totalSignups = data.signups.length;
-  const totalDonation = data.signups.reduce((sum, signup) => sum + (Number(signup.donationAmount) || 0), 0);
+  const totalStop = sheet.hourlyRecords.reduce((sum, record) => sum + (Number(record.stop) || 0), 0);
+  const totalPitch = sheet.hourlyRecords.reduce((sum, record) => sum + (Number(record.pitch) || 0), 0);
+  const totalClose = sheet.hourlyRecords.reduce((sum, record) => sum + (Number(record.close) || 0), 0);
+  const totalRehash = sheet.hourlyRecords.reduce((n,r) => n+r.rehash,0);
+  // 시간대별 집계와 상세 기록은 같은 사인업을 가리킬 수 있다.
+  const totalSignups = Math.max(sheet.signups.length, sheet.hourlyRecords.reduce((n,r) => n+r.signupCount,0));
+  const totalDonation = sheet.signups.reduce((sum, signup) => sum + (Number(signup.donationAmount) || 0), 0);
   const productivity = Math.round(totalDonation * PRODUCTIVITY_MULTIPLIER);
 
   return {
     totalStop,
     totalPitch,
     totalClose,
+    totalRehash,
     totalSignups,
     totalDonation,
     productivity,
-    pitchRate: percent(totalPitch, totalStop),
-    closeRate: percent(totalClose, totalPitch),
-    signupRate: percent(totalSignups, totalClose)
+    pitchRate: conversionRate(totalPitch, totalStop),
+
+    signupRate: conversionRate(totalSignups, totalClose)
   };
 }
 
@@ -502,12 +728,12 @@ function updateSummary() {
     ["총 Stop", summary.totalStop],
     ["총 Pitch", summary.totalPitch],
     ["총 Close", summary.totalClose],
+    ["총 Rehash", summary.totalRehash],
     ["총 사인업", summary.totalSignups],
-    ["총 후원금액", formatCurrency(summary.totalDonation)],
+    
     ["생산성", formatCurrency(summary.productivity)],
-    ["Pitch 전환율", `${summary.pitchRate}%`],
-    ["Close 전환율", `${summary.closeRate}%`],
-    ["Signup 전환율", `${summary.signupRate}%`]
+    ["Pitch 전환율", summary.pitchRate],
+    ["KPI", summary.signupRate]
   ];
 
   elements.summaryStats.innerHTML = items
@@ -515,69 +741,179 @@ function updateSummary() {
     .join("");
 }
 
-function percent(numerator, denominator) {
-  if (!denominator) return "0.0";
-  return ((numerator / denominator) * 100).toFixed(1);
+function conversionRate(numerator, denominator) {
+  if (!numerator || !denominator) return "0:1(0.0%)";
+  const ratio = denominator / numerator;
+  const percent = (numerator / denominator) * 100;
+  return `${ratio.toFixed(1)}:1(${percent.toFixed(1)}%)`;
 }
 
 function formatCurrency(value) {
   return `${(Number(value) || 0).toLocaleString("ko-KR")}원`;
 }
 
-function queueAutoSave() {
-  clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => saveData(false), 500);
+function renderReport() {
+  const start = $("#from").value, end = $("#until").value;
+  const days = historyDays().filter(({basicInfo:{date}}) => (!start || date>=start) && (!end || date<=end));
+  const table = $("#days");
+  table.replaceChildren();
+  const row = table.createTHead().insertRow();
+  for (const title of ["날짜", ...labels, "장소", "팀원", ...reasons, "총 후원금액", "생산성"]) {
+    const th = document.createElement("th");
+    th.textContent = title;
+    row.append(th);
+  }
+  const body = table.createTBody();
+  const totals = [0,0,0,0,0], objections = reasons.map(() => 0);
+  let productivity = 0;
+  for (const sheet of days) {
+    const s = calculateSummary(sheet);
+    const numbers = [s.totalStop,s.totalPitch,s.totalClose,s.totalRehash,s.totalSignups];
+    const counts = reasons.map(k => sheet.hourlyRecords.reduce((sum,r) => sum+count(r.objections[k]),0));
+    numbers.forEach((v,i) => totals[i]+=v);
+    counts.forEach((v,i) => objections[i]+=v);
+    productivity += s.productivity;
+    const {date,placeName,teamMember} = sheet.basicInfo;
+    const line = body.insertRow();
+    for (const value of [date,...numbers,placeName,teamMember,...counts,formatCurrency(s.totalDonation),formatCurrency(s.productivity)]) {
+      line.insertCell().textContent = value;
+    }
+  }
+  const total = objections.reduce((a,b) => a+b,0);
+  $("#ratios").textContent = reasons.map((k,i) => k+" "+objections[i]+"건 ("+(total ? (100*objections[i]/total).toFixed(1) : 0)+"%)").join(" · ");
+  const stats = [["평균 KPI",conversionRate(totals[4],totals[2])],["총 생산성",formatCurrency(productivity)],
+    ...labels.map((label,i) => [label,totals[i]]),["기록 일수",days.length]];
+  $("#totals").innerHTML = stats.map(([k,v]) => '<div class="summary-card"><strong>'+k+'</strong><span>'+v+'</span></div>').join("");
+  if (!days.length) $("#totals").textContent = start && end && start>end ? "기간을 확인해주세요." : "해당 기간에 저장된 기록이 없습니다.";
 }
 
-function saveData(showMessage) {
-  if (showMessage && !isTerritoryCodeValid(data.basicInfo.territoryCode)) {
-    showStatus("테리토리 코드는 영어 4자리 또는 숫자 5자리로 입력해주세요.");
-    document.querySelector('[data-basic="territoryCode"]').focus();
-    return;
-  }
+const backupFormat = "digital-callback-sheet";
 
-  const date = data.basicInfo.date || new Date().toISOString().slice(0, 10);
-  data.basicInfo.date = date;
-  localStorage.setItem(storageKey(date), JSON.stringify(data));
-  localStorage.setItem(ACTIVE_KEY, date);
-  updateSavedDates();
-  if (showMessage) showStatus(`${date} 기록을 저장했습니다.`);
+// 파일 전체를 검사한 후에만 날짜별 저장을 시작한다.
+function validateDay(sheet) {
+  const date = sheet?.basicInfo?.date;
+  const validNumber = n => Number.isFinite(n) && n >= 0;
+  const matches = (item, template) => item && Object.entries(template).every(([k,v]) =>
+    typeof v === "number" ? validNumber(item[k]) : typeof item[k] === typeof v);
+  if (typeof date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(date) ||
+      new Date(date).toISOString().slice(0,10) !== date ||
+      !matches(sheet.basicInfo, createEmptyData().basicInfo) ||
+      !Array.isArray(sheet.hourlyRecords) || !Array.isArray(sheet.signups) ||
+      !sheet.hourlyRecords.every(r => matches(r, createHourlyRecord()) &&
+        r.objections && !Array.isArray(r.objections) && Object.values(r.objections).every(validNumber) &&
+        (r.endMinute === undefined || (Number.isInteger(r.endMinute) && r.endMinute > 0 && r.endMinute <= 1440))) ||
+      !sheet.signups.every(s => matches(s,emptySignup()))) {
+    throw new Error("Invalid day");
+  }
+  return date;
 }
 
-function loadSelectedDate() {
-  const date = elements.savedDates.value;
-  if (!date) {
-    showStatus("불러올 날짜를 선택해주세요.");
-    return;
+function exportBackup() {
+  if (dirty && !store()) return;
+  let date = "";
+  try {
+    const keys = Object.keys(localStorage).filter(k => /^callbackSheet:\d{4}-\d{2}-\d{2}$/.test(k)).sort();
+    if (!keys.length) return alert("백업할 기록이 없습니다.");
+    const days = keys.map(key => {
+      date = key.slice(STORAGE_PREFIX.length);
+      const raw = JSON.parse(localStorage.getItem(key));
+      if (!Array.isArray(raw.hourlyRecords) || !Array.isArray(raw.signups) || raw.basicInfo.date !== date) throw new Error();
+      const sheet = normalizeData(raw);
+      validateDay(sheet);
+      return sheet;
+    });
+    date = "";
+    const createdAt = new Date().toISOString();
+    const payload = { format: backupFormat, version: 1, createdAt, activeDate: data.basicInfo.date, days };
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(new Blob([JSON.stringify(payload)], {type:"application/json"}));
+    link.download = "callback-backup-" + createdAt.replace(/[:.]/g,"-") + ".json";
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+    showStatus(days.length + "일분 백업을 요청했습니다. 다운로드한 파일을 확인해주세요.");
+  } catch {
+    alert(date ? date + " 기록을 읽을 수 없어 전체 백업을 중단했습니다." : "백업 파일을 만들지 못했습니다.");
   }
-  const saved = localStorage.getItem(storageKey(date));
-  if (!saved) {
-    showStatus("해당 날짜의 저장 기록이 없습니다.");
-    return;
-  }
-  data = normalizeData(JSON.parse(saved));
-  localStorage.setItem(ACTIVE_KEY, date);
-  renderAll();
-  updateSavedDates();
-  showStatus(`${date} 기록을 불러왔습니다.`);
 }
 
-function updateSavedDates() {
-  const current = data.basicInfo.date || "";
-  const dates = Object.keys(localStorage)
-    .filter((key) => key.startsWith(STORAGE_PREFIX) && key !== ACTIVE_KEY)
-    .map((key) => key.replace(STORAGE_PREFIX, ""))
-    .sort()
-    .reverse();
-
-  elements.savedDates.innerHTML = '<option value="">저장된 날짜 선택</option>';
-  dates.forEach((date) => {
-    const option = document.createElement("option");
-    option.value = date;
-    option.textContent = date;
-    option.selected = date === current;
-    elements.savedDates.appendChild(option);
-  });
+function bindBackup() {
+  const fileInput = $("#backupFile"), dialog = $("#restorePreview");
+  const replace = $("#replaceDays"), apply = $("#applyRestore");
+  let rows = [], activeDate;
+  $("#backup").onclick = exportBackup;
+  $("#restore").onclick = () => fileInput.click();
+  dialog.onclose = () => { rows = []; };
+  const selected = () => rows.filter(row => row.before === null || replace.checked);
+  function preview() {
+    const n = selected().length;
+    apply.disabled = !n;
+    $("#restorePlan").textContent = n + "일분 복원 · " + (rows.length-n) + "일분 건너뜀. 백업에 없는 날짜는 유지됩니다.";
+  }
+  replace.onchange = preview;
+  fileInput.onchange = async () => {
+    const file = fileInput.files[0];
+    fileInput.value = "";
+    if (!file || (dirty && !store())) return;
+    try {
+      const backup = JSON.parse(await file.text());
+      if (backup.format !== backupFormat || backup.version !== 1 ||
+          !Array.isArray(backup.days) || !backup.days.length) throw new Error();
+      const dates = new Set();
+      rows = backup.days.map(sheet => {
+        const date = validateDay(sheet);
+        if (dates.has(date)) throw new Error();
+        dates.add(date);
+        const key = storageKey(date);
+        return {date, key, before:localStorage.getItem(key), after:JSON.stringify(sheet)};
+      }).sort((a,b) => a.date.localeCompare(b.date));
+      activeDate = backup.activeDate;
+    } catch {
+      rows = [];
+      alert("복원할 수 없습니다. 콜백싯 전체 백업 JSON 파일과 브라우저 저장 권한을 확인해주세요. 기존 기록은 변경되지 않았습니다.");
+      return;
+    }
+    const conflicts = rows.filter(row => row.before !== null);
+    $("#backupInfo").textContent = rows[0].date + " ~ " + rows.at(-1).date + "\n전체 " + rows.length +
+      "일 · 신규 " + (rows.length-conflicts.length) + "일 · 중복 " + conflicts.length + "일";
+    $("#conflicts").hidden = $("#replaceRow").hidden = !conflicts.length;
+    $("#conflicts").open = false;
+    $("#conflictDates").textContent = conflicts.map(row => row.date).join(", ");
+    replace.checked = false;
+    preview();
+    dialog.showModal();
+  };
+  apply.onclick = () => {
+    const chosen = selected();
+    if (!chosen.length || (dirty && !store())) return;
+    if (replace.checked && !confirm("겹치는 날짜의 기존 기록 전체를 백업 내용으로 교체합니다. 계속할까요?")) return;
+    const written = [];
+    try {
+      for (const row of chosen) {
+        if (localStorage.getItem(row.key) !== row.before) throw new Error();
+        localStorage.setItem(row.key,row.after);
+        written.push(row);
+      }
+    } catch {
+      // localStorage는 여러 키를 한 번에 저장할 수 없어 실패 시 역순으로 되돌린다.
+      let reverted = true;
+      for (const row of written.reverse()) {
+        try {
+          if (localStorage.getItem(row.key) !== row.after) throw new Error();
+          if (row.before === null) localStorage.removeItem(row.key);
+          else localStorage.setItem(row.key,row.before);
+        } catch { reverted = false; }
+      }
+      dialog.close();
+      alert(reverted ? "저장 공간 부족 또는 기록 변경으로 복원을 중단했습니다. 복원한 내용은 모두 취소했습니다."
+        : "일부 기록을 되돌리지 못했습니다. 전체 기록을 확인해주세요.");
+      return;
+    }
+    dialog.close();
+    openDay(chosen.find(r => r.date === activeDate)?.date || chosen.at(-1).date);
+    alert(chosen.length + "일분의 기록을 복원했습니다.");
+  };
 }
 
 function storageKey(date) {
@@ -595,14 +931,16 @@ function buildCsvBlob() {
     ["구분", "항목", "값"],
     ...Object.entries(data.basicInfo).map(([key, value]) => ["기본 정보", basicLabel(key), value]),
     [],
-    ["시간", "Stop", "Pitch", "Close", "사인업", "기타 메모"],
+    ["시간", "Stop", "Pitch", "Close", "Rehash", "사인업", "기타 메모", ...reasons],
     ...data.hourlyRecords.map((record) => [
       record.time,
       record.stop,
       record.pitch,
       record.close,
+      record.rehash,
       record.signupCount,
-      record.memo
+      record.memo,
+      ...reasons.map(k => count(record.objections[k]))
     ]),
     [],
     [
@@ -630,12 +968,12 @@ function buildCsvBlob() {
     ["요약", "총 Stop", summary.totalStop],
     ["요약", "총 Pitch", summary.totalPitch],
     ["요약", "총 Close", summary.totalClose],
+    ["요약", "총 Rehash", summary.totalRehash],
     ["요약", "총 사인업 수", summary.totalSignups],
     ["요약", "총 후원금액", summary.totalDonation],
     ["요약", "생산성", summary.productivity],
-    ["요약", "Pitch 전환율", `${summary.pitchRate}%`],
-    ["요약", "Close 전환율", `${summary.closeRate}%`],
-    ["요약", "Signup 전환율", `${summary.signupRate}%`]
+    ["요약", "Pitch 전환율", summary.pitchRate],
+    ["요약", "KPI", summary.signupRate]
   ];
 
   const csv = rows.map((row) => row.map(csvCell).join(",")).join("\n");
@@ -701,6 +1039,8 @@ function buildShareText() {
     `총 Stop: ${summary.totalStop}`,
     `총 Pitch: ${summary.totalPitch}`,
     `총 Close: ${summary.totalClose}`,
+    `총 Rehash: ${summary.totalRehash}`,
+    `KPI: ${summary.signupRate}`,
     `총 사인업: ${summary.totalSignups}`,
     `총 후원금액: ${formatCurrency(summary.totalDonation)}`,
     `생산성: ${formatCurrency(summary.productivity)}`

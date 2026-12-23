@@ -138,9 +138,7 @@ h2 {
 }
 
 .summary-bar {
-  position: sticky;
-  top: 72px;
-  z-index: 15;
+
   width: 100%;
   max-width: 100%;
   min-width: 0;
@@ -218,7 +216,6 @@ h2 {
 }
 
 .section-heading,
-.saved-row,
 .action-group,
 .hour-card-head,
 .signup-card-head {
@@ -236,7 +233,7 @@ h2 {
 }
 
 .action-group {
-  flex: 1 1 220px;
+  width: 100%;
   min-width: 0;
   max-width: 100%;
   flex-direction: column;
@@ -246,19 +243,6 @@ h2 {
 
 .action-group button {
   width: 100%;
-}
-
-.saved-row {
-  width: 100%;
-}
-
-.saved-row select {
-  flex: 1;
-  min-width: 0;
-}
-
-.saved-row button {
-  flex-shrink: 0;
 }
 
 .primary-button {
@@ -496,7 +480,6 @@ h2 {
 }
 
 .status-message {
-  min-height: 20px;
   margin: 8px 0 0;
   color: var(--muted);
   font-size: 0.88rem;
@@ -550,13 +533,11 @@ tr:last-child td {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
-  .hourly-list {
+  .hourly-list.expanded {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
-  .summary-bar {
-    top: 74px;
-  }
+
 }
 
 @media (max-width: 600px) {
@@ -600,14 +581,7 @@ tr:last-child td {
     width: 100%;
   }
 
-  .saved-row {
-    flex-direction: column;
-    align-items: stretch;
-  }
 
-  .saved-row button {
-    width: 100%;
-  }
 }
 
 @media (max-width: 380px) {
@@ -622,9 +596,7 @@ tr:last-child td {
 }
 
 @media (max-width: 360px) {
-  .summary-grid {
-    grid-template-columns: 1fr;
-  }
+
 
   .counter-button,
   .counter-input {
@@ -701,7 +673,7 @@ tr:last-child td {
   .stats-grid,
   .summary-cards,
   .total-cards {
-    grid-template-columns: 1fr !important;
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
   }
 
   .counter-row {
@@ -713,3 +685,54 @@ tr:last-child td {
     grid-template-columns: 1fr 1.2fr 1fr;
   }
 }
+[hidden], .status-message:empty { display: none !important; }
+.app-shell, .hourly-list, .signup-forms, label, .choice-field {
+  grid-template-columns: minmax(0,1fr);
+}
+label, input, select, textarea, .choice-field, .toolbar > * { min-width: 0; }
+.storage { flex-direction: column; align-items: stretch; }
+.backup-actions { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 8px; margin: 8px 0; }
+.backup-actions button { padding: 8px 4px; word-break: keep-all; }
+.privacy { color: var(--muted); }
+#backupInfo { white-space: pre-line; line-height: 1.65; }
+#conflictDates { max-height: 25vh; overflow-y: auto; }
+#replaceRow { display: flex; align-items: center; min-height: 48px; color: var(--accent-dark); }
+#replaceDays { width: 22px; min-height: 22px; flex: none; accent-color: var(--accent); }
+#history, #expand, #now, #places button { width: 100%; }
+#expand, #now, .signup-table-wrapper, .signup-body { margin-top: 12px; }
+#now { color: var(--accent-dark); background: #fff1f1; }
+#places { max-height: 200px; overflow-y: auto; }
+#places button { text-align: left; padding: 10px; margin-bottom: 4px; }
+button { touch-action: manipulation; overflow-wrap: anywhere; }
+button:disabled { opacity: .45; cursor: default; }
+.toolbar { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.toolbar label, .toolbar button { flex: 1; }
+#paging { margin-bottom: 10px; }
+#paging button { font-size: 24px; flex: 0 0 48px; }
+#page { overflow-wrap: anywhere; }
+#hourlyRecords { touch-action: pan-y pinch-zoom; }
+.counter-button { width: 100%; }
+.counter-button.plus { background: #fff1f1; border-color: #f6c5c5; color: var(--accent-dark); }
+.counter-button:active { background: var(--accent); color: white; }
+.counter-input { appearance: textfield; padding: 2px; }
+.counter-input::-webkit-inner-spin-button { appearance: none; }
+.reasons, #ratios { line-height: 1.7; font-size: 14px; padding: 10px; background: var(--bg); border-radius: 6px; margin-bottom: 12px; }
+dialog { width: min(440px,96%); max-width: 96%; max-height: 90dvh; border: 0; border-radius: 8px; color: var(--text); padding: 16px; }
+dialog::backdrop { background: rgb(20 25 32 / 50%); }
+dialog h2 { margin: 8px 0 16px; }
+#options { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 8px; margin-bottom: 16px; }
+#options button { min-height: 52px; background: #fff4f4; color: var(--accent-dark); }
+#report { width: 96%; }
+#report .toolbar button { flex: 0 0 auto; padding: 8px 14px; }
+.filters { flex-wrap: wrap; align-items: end; margin: 12px 0; }
+.filters label { flex: 1 1 130px; }
+#totals { background: var(--bg); }
+#days { width: 100%; }
+#days td:not(:first-child) { text-align: right; }
+@media (max-width: 600px) {
+  .summary-card { padding: 7px 8px; }
+  .summary-card span { font-size: 16px; }
+  #report { padding: 10px; }
+  .filters button { width: 100%; }
+}
+

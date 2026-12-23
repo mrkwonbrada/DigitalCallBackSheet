@@ -7,7 +7,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-title" content="콜백싯">
   <title>디지털 콜백싯</title>
-  <link rel="stylesheet" href="./style.css?v=20260604-4">
+  <link rel="stylesheet" href="./style.css?v=20261223-2">
 </head>
 <body>
   <header class="app-header">
@@ -24,19 +24,20 @@
 
   <main class="app-shell">
     <section class="panel" aria-labelledby="loadTitle">
-      <div class="section-heading">
+      <div class="section-heading storage">
         <h2 id="loadTitle">저장 기록</h2>
         <div class="action-group">
           <button id="shareButton" class="secondary-button" type="button">공유하기</button>
           <button id="csvButton" class="secondary-button" type="button">CSV 다운로드</button>
         </div>
       </div>
-      <div class="saved-row">
-        <select id="savedDates" aria-label="저장된 날짜 목록">
-          <option value="">저장된 날짜 선택</option>
-        </select>
-        <button id="loadButton" class="secondary-button" type="button">불러오기</button>
+      <button id="history" class="secondary-button">전체 콜백싯 기록</button>
+      <div class="backup-actions">
+        <button id="backup" class="secondary-button">전체 기록 백업</button>
+        <button id="restore" class="secondary-button">백업 복원</button>
+        <input id="backupFile" type="file" accept=".json,application/json" hidden>
       </div>
+      <small class="privacy">JSON 백업에는 후원자 개인정보가 암호화 없이 포함됩니다.</small>
       <p id="saveStatus" class="status-message" aria-live="polite"></p>
     </section>
 
@@ -46,10 +47,11 @@
       </div>
       <div class="form-grid">
         <label>이름<input id="name" data-basic="name" type="text" autocomplete="name"></label>
-        <label>날짜<input id="date" data-basic="date" type="date"></label>
+        <label>날짜<input id="date" data-basic="date" type="date" required></label>
         <label>날씨<input id="weather" data-basic="weather" type="text" placeholder="맑음"></label>
         <label>팀원 이름<input id="teamMember" data-basic="teamMember" type="text"></label>
-        <label>장소명<input id="placeName" data-basic="placeName" type="text"></label>
+        <label>장소명<input id="placeName" data-basic="placeName" type="text" autocomplete="off"></label>
+        <div id="places" class="wide-field" hidden></div>
         <label>주소<input id="address" data-basic="address" type="text"></label>
         <label>
           테리토리 코드
@@ -64,7 +66,13 @@
         <h2 id="hourlyTitle">시간별 활동 기록</h2>
         <button id="addHourButton" class="primary-button" type="button">+ 시간 추가</button>
       </div>
+      <div id="paging" class="toolbar">
+        <button id="prev" aria-label="이전 시간">‹</button><strong id="page"></strong>
+        <button id="next" aria-label="다음 시간">›</button>
+      </div>
       <div id="hourlyRecords" class="hourly-list"></div>
+      <button id="now" class="secondary-button" hidden>현재 시간으로 돌아가기</button>
+      <button id="expand" class="secondary-button" hidden>펼쳐서 보기</button>
     </section>
 
     <section class="panel" aria-labelledby="signupTitle">
@@ -99,6 +107,41 @@
     </section>
   </main>
 
+  <dialog id="restorePreview" aria-labelledby="restoreTitle">
+    <h2 id="restoreTitle">전체 기록 복원</h2>
+    <p id="backupInfo"></p>
+    <details id="conflicts">
+      <summary>겹치는 날짜 확인</summary>
+      <p id="conflictDates"></p>
+    </details>
+    <label id="replaceRow"><input type="checkbox" id="replaceDays">겹치는 날짜는 백업 내용으로 덮어쓰기</label>
+    <p id="restorePlan" aria-live="polite"></p>
+    <div class="toolbar">
+      <button data-dismiss>취소</button>
+      <button id="applyRestore" class="primary-button">복원</button>
+    </div>
+  </dialog>
+  <dialog id="range">
+    <form id="hoursForm">
+      <h2>시간 추가</h2>
+      <div class="toolbar"><label>시작<select id="start"></select></label><label>종료<select id="end"></select></label></div>
+      <p id="rangeError" role="alert"></p>
+      <div class="toolbar"><button type="button" data-dismiss>취소</button><button class="primary-button">추가</button></div>
+    </form>
+  </dialog>
+  <dialog id="objection">
+    <h2 id="reasonTitle"></h2>
+    <div id="options"></div>
+    <div class="toolbar"><button data-dismiss>취소</button><button id="skip">오브젝션 없음</button></div>
+  </dialog>
+  <dialog id="report">
+    <div class="toolbar"><h2>전체 콜백싯 기록</h2><button data-dismiss>닫기</button></div>
+    <div class="toolbar filters"><label>시작일<input type="date" id="from"></label><label>종료일<input type="date" id="until"></label><button id="all">전체 보기</button></div>
+    <div id="totals" class="summary-grid"></div>
+    <h3>오브젝션 비율</h3><p id="ratios"></p>
+    <div class="signup-table-wrapper"><table class="signup-table" id="days"></table></div>
+  </dialog>
+
   <template id="hourlyTemplate">
     <article class="hour-card">
       <div class="hour-card-head">
@@ -110,7 +153,7 @@
         <button class="danger-button delete-hour" type="button">삭제</button>
       </div>
       <div class="counter-grid"></div>
-      <label>기타 메모<input class="hour-memo" type="text" placeholder="짧은 메모"></label>
+      <div class="reasons"></div><label>기타 메모<input class="hour-memo" type="text" placeholder="짧은 메모"></label>
     </article>
   </template>
 
@@ -131,7 +174,7 @@
         <button class="signup-toggle" type="button"></button>
       </div>
       <div class="signup-body form-grid">
-        <label>시리얼넘버<input data-signup="serialNumber" type="text"></label>
+        <label>후원자 이름<input autocomplete="off" data-signup="donorName" type="text"></label>
         <label>나이 또는 년생<input data-signup="ageOrBirthYear" type="text" inputmode="numeric"></label>
         <div class="choice-field" data-choice-field="gender">
           <span>성별</span>
@@ -156,7 +199,7 @@
             <button data-choice="15일" type="button">15일</button>
           </div>
         </div>
-        <label>후원자 이름<input data-signup="donorName" type="text" autocomplete="name"></label>
+        <label>시리얼넘버<input data-signup="serialNumber" type="text"></label>
         <div class="choice-field" data-choice-field="obj">
           <span>Obj</span>
           <div class="choice-buttons">
@@ -207,6 +250,6 @@
     </article>
   </template>
 
-  <script src="./app.js?v=20260604-4" defer></script>
+  <script src="./app.js?v=20261223-2" defer></script>
 </body>
 </html>
